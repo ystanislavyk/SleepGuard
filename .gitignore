@@ -1,0 +1,15 @@
+# macOS
+.DS_Store
+
+# Swift Package Manager and Xcode
+/.build/
+/.swiftpm/
+/Packages/
+xcuserdata/
+DerivedData/
+
+# Scratch: probes and throwaway runs
+/tmp/
+
+# Worktrees for branch work
+/.worktrees/

@@ -27,21 +27,20 @@ import Testing
 
     @Test func signalStopRestoresOnceAndClearsTheRecord() async throws {
         let sleepGuard = try await fixture.armedGuard()
-        #expect(await sleepGuard.handle(.signal(SIGINT)) == 130)
+        #expect(await sleepGuard.handle(.signal(SIGINT)) == 0)
         #expect(logs.contains("received SIGINT (Ctrl+C), exiting"))
         #expect(logs.contains("restored: SleepDisabled=0"))
         #expect(power.calls == ["setFlag(true)", "setFlag(false)"])
         #expect(fixture.recordCleared)
     }
 
-    @Test(
-        arguments: [
-            (SIGHUP, 129), (SIGINT, 130), (SIGQUIT, 131), (SIGABRT, 134), (SIGALRM, 142), (SIGTERM, 143),
-            (SIGTSTP, 146), (SIGXCPU, 152), (SIGVTALRM, 154), (SIGPROF, 155), (SIGUSR1, 158), (SIGUSR2, 159),
-        ] as [(Int32, Int32)])
-    func eachSignalExitsWithOneHundredTwentyEightPlusItsNumber(_ row: (signal: Int32, code: Int32)) async throws {
+    /// A stop by any signal is a clean stop, so once the flag is restored the exit code is 0.
+    @Test(arguments: [
+        SIGHUP, SIGINT, SIGQUIT, SIGABRT, SIGALRM, SIGTERM, SIGTSTP, SIGXCPU, SIGVTALRM, SIGPROF, SIGUSR1, SIGUSR2,
+    ])
+    func everyStopSignalExitsZeroOnceRestored(_ signal: Int32) async throws {
         let sleepGuard = try await fixture.armedGuard()
-        #expect(await sleepGuard.handle(.signal(row.signal)) == row.code)
+        #expect(await sleepGuard.handle(.signal(signal)) == 0)
         #expect(!power.kernel && !power.saved)
     }
 
@@ -52,10 +51,23 @@ import Testing
         #expect(power.calls == ["setFlag(true)", "setFlag(false)", "setFlag(false)", "setFlag(false)"])
         #expect(
             logs.contains(
-                "ERROR: could not restore SleepDisabled=0 after 3 attempts (run: sudo pmset -a disablesleep 0)"))
+                "ERROR: could not restore SleepDisabled=0 after 3 attempts "
+                    + "(kernel=1, saved=1; run: sudo pmset -a disablesleep 0)"))
         let next = try await StateFile.acquireEventually(at: fixture.statePath)
         defer { next.lock.release(clearing: true) }
         #expect(next.staleRecord == StateRecord(pid: 4242, original: false))
+    }
+
+    /// A restore whose read-back never gets a reading says so, rather than naming values.
+    @Test func aRestoreThatCannotReadTheFlagSaysSo() async throws {
+        let sleepGuard = try await fixture.armedGuard()
+        power.flagError = .unreadable(what: "kernel SleepDisabled", detail: "no IOPMrootDomain property")
+        #expect(await sleepGuard.handle(.signal(SIGINT)) == 1)
+        #expect(
+            logs.contains(
+                "ERROR: could not restore SleepDisabled=0 after 3 attempts "
+                    + "(flag unreadable; run: sudo pmset -a disablesleep 0)"))
+        #expect(fixture.hasRecord)
     }
 
     @Test func restoreFailingWithAnErrorIsRetriedToo() async throws {
@@ -70,7 +82,7 @@ import Testing
     @Test func restoreThatTakesOnTheSecondAttemptSucceeds() async throws {
         let sleepGuard = try await fixture.armedGuard()
         power.ignoreFirstWrites = [false: 1]
-        #expect(await sleepGuard.handle(.signal(SIGINT)) == 130)
+        #expect(await sleepGuard.handle(.signal(SIGINT)) == 0)
         #expect(power.calls == ["setFlag(true)", "setFlag(false)", "setFlag(false)"])
         #expect(logs.contains("restored: SleepDisabled=0"))
         #expect(fixture.recordCleared)
@@ -119,7 +131,7 @@ import Testing
     @Test func signalStopWithTheLidClosedDoesNotForceSleep() async throws {
         let sleepGuard = try await fixture.armedGuard()
         power.lid = .closed
-        #expect(await sleepGuard.handle(.signal(SIGINT)) == 130)
+        #expect(await sleepGuard.handle(.signal(SIGINT)) == 0)
         #expect(!power.calls.contains("sleepNow"))
         #expect(power.lidReads == 0)
     }
@@ -134,9 +146,9 @@ import Testing
 
     @Test func stoppingTwiceRestoresOnceAndGivesTheSameCode() async throws {
         let sleepGuard = try await fixture.armedGuard()
-        #expect(await sleepGuard.handle(.signal(SIGINT)) == 130)
-        #expect(await sleepGuard.handle(.signal(SIGTERM)) == 130)
-        #expect(await sleepGuard.handle(.tick) == 130)
+        #expect(await sleepGuard.handle(.signal(SIGINT)) == 0)
+        #expect(await sleepGuard.handle(.signal(SIGTERM)) == 0)
+        #expect(await sleepGuard.handle(.tick) == 0)
         #expect(power.calls == ["setFlag(true)", "setFlag(false)"])
         #expect(logs.filter { $0.hasPrefix("received") }.count == 1)
         #expect(fixture.output.finished.count == 1)
@@ -148,7 +160,7 @@ import Testing
         power.kernelLagReads = 3
         let sleepGuard = try await fixture.armedGuard()
         #expect(power.kernel, "armed only once the kernel showed 1")
-        #expect(await sleepGuard.handle(.signal(SIGINT)) == 130)
+        #expect(await sleepGuard.handle(.signal(SIGINT)) == 0)
         #expect(!power.kernel, "restored only once the kernel showed 0")
         #expect(logs.contains("restored: SleepDisabled=0"))
         #expect(fixture.recordCleared)
@@ -157,7 +169,7 @@ import Testing
     @Test func theOwlSaysGoodnightWithTheOutcome() async throws {
         let owl = try GuardFixture(owl: true)
         let sleepGuard = try await owl.armedGuard()
-        #expect(await sleepGuard.handle(.signal(SIGINT)) == 130)
+        #expect(await sleepGuard.handle(.signal(SIGINT)) == 0)
         #expect(owl.output.finished == ["{-,-} zZ  restored SleepDisabled=0"])
     }
 
@@ -187,11 +199,29 @@ import Testing
         }
         let first = await sleepGuard.handle(.signal(SIGINT))
         let secondCode = await second?.value
-        #expect(first == 130)
-        #expect(secondCode == 130)
+        #expect(first == 0)
+        #expect(secondCode == 0)
         #expect(power.calls == ["setFlag(true)", "setFlag(false)"])
         #expect(logs.filter { $0.hasPrefix("received") }.count == 1)
         #expect(fixture.output.finished.count == 1)
+    }
+
+    /// As above with a restore that fails: the overlapping stop must get the first stop's 1, which only
+    /// the finished cleanup knows. A stop that returned early, or with a code of its own, gets 0.
+    @Test func anOverlappingStopGetsTheCodeOfAFailedRestore() async throws {
+        let sleepGuard = try await fixture.armedGuard()
+        var second: Task<Int32?, Never>?
+        power.ignoredWrites = [false]
+        power.writeDelays[false] = .milliseconds(50)
+        power.onSetFlag = { [weak sleepGuard] value in
+            if !value, second == nil, let sleepGuard { second = Task { await sleepGuard.handle(.signal(SIGTERM)) } }
+        }
+        let first = await sleepGuard.handle(.signal(SIGINT))
+        let secondCode = await second?.value
+        #expect(first == 1)
+        #expect(secondCode == 1)
+        #expect(power.calls.filter { $0 == "setFlag(false)" }.count == 3, "one cleanup's three attempts")
+        #expect(logs.filter { $0.hasPrefix("received") }.count == 1)
     }
 
     /// `main`'s fallback: an event stream that ends still goes through a proper stop.
@@ -205,8 +235,8 @@ import Testing
 
     @Test func failAfterAStopReturnsThatStopsCode() async throws {
         let sleepGuard = try await fixture.armedGuard()
-        #expect(await sleepGuard.handle(.signal(SIGINT)) == 130)
-        #expect(await sleepGuard.fail("event stream ended") == 130)
+        #expect(await sleepGuard.handle(.signal(SIGINT)) == 0)
+        #expect(await sleepGuard.fail("event stream ended") == 0)
         #expect(power.calls == ["setFlag(true)", "setFlag(false)"])
     }
 
@@ -215,7 +245,7 @@ import Testing
         let sleepGuard = try await fixture.armedGuard()
         power.failingAfterApplyWrites[false] = .commandFailed(
             command: "/usr/bin/pmset -a disablesleep 0", status: 1, output: "late")
-        #expect(await sleepGuard.handle(.signal(SIGINT)) == 130)
+        #expect(await sleepGuard.handle(.signal(SIGINT)) == 0)
         #expect(power.calls == ["setFlag(true)", "setFlag(false)"])
         #expect(logs.contains("attempt 1: /usr/bin/pmset -a disablesleep 0 exited with status 1: late"))
         #expect(logs.contains("restored: SleepDisabled=0"))

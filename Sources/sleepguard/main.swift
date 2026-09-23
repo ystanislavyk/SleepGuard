@@ -13,6 +13,8 @@ let environment = ProcessInfo.processInfo.environment
 let (settings, testDirectory) = Settings.fromEnvironment(environment)
 let owl = settings.forceOwl || TerminalOutput.shouldAnimate(isTTY: isatty(STDOUT_FILENO) == 1, environment: environment)
 let output = TerminalOutput.forDescriptor(STDOUT_FILENO, owl: owl)
+// Every launch starts on a clean window, refusals included.
+output.clear()
 
 /// Gives queued output about a second to reach a stalled terminal, then exits.
 @MainActor func exitAfterDraining(_ code: Int32) -> Never {

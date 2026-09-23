@@ -160,7 +160,7 @@ import Testing
         #expect(await sleepGuard.start() == nil)
         #expect(logs.last?.hasPrefix("SleepDisabled=1 (was 0).") == true)
         #expect(fixture.stateFile == "pid=4242\noriginal=0\n")
-        #expect(await sleepGuard.handle(.signal(SIGINT)) == 130)
+        #expect(await sleepGuard.handle(.signal(SIGINT)) == 0)
         #expect(power.calls == ["setFlag(true)", "setFlag(false)"])
     }
 
@@ -202,7 +202,7 @@ import Testing
         #expect(logs.last?.hasPrefix("SleepDisabled=1 (was 0).") == true)
         #expect(fixture.stateFile == "pid=4242\noriginal=0\n")
 
-        #expect(await sleepGuard.handle(.signal(SIGINT)) == 130)
+        #expect(await sleepGuard.handle(.signal(SIGINT)) == 0)
         #expect(power.calls.last == "setFlag(false)")
         #expect(!power.kernel && !power.saved)
     }
@@ -220,26 +220,38 @@ import Testing
         let recovery = "previous run (pid 999) did not exit cleanly, will restore SleepDisabled=\(value) on exit"
         #expect(logs.contains(recovery))
         #expect(fixture.stateFile == "pid=4242\noriginal=\(value)\n")
-        #expect(await sleepGuard.handle(.signal(SIGINT)) == 130)
+        #expect(await sleepGuard.handle(.signal(SIGINT)) == 0)
         #expect(power.calls == ["setFlag(true)", "setFlag(\(row.restored))"])
     }
 
     @Test func writeThatDoesNotTakeFailsWithoutAnArmedLineAndRestores() async {
         power.ignoredWrites = [true]
         #expect(await fixture.makeGuard().start() == 1)
-        #expect(logs.contains("error: SleepDisabled did not turn on, exiting"))
+        #expect(logs.contains("error: SleepDisabled did not turn on (kernel=0, saved=0), exiting"))
         #expect(!logs.contains { $0.contains("Safe to close the lid") })
         #expect(power.calls == ["setFlag(true)", "setFlag(false)"])
         #expect(fixture.recordCleared)
     }
 
     /// A write counts only when both places show it. A kernel that never follows fails the arm,
-    /// even though the saved setting changed at once.
+    /// even though the saved setting changed at once, and the error names the place that lagged.
     @Test func aKernelThatNeverFollowsFailsTheArm() async {
         power.kernelLagReads = 1000
         #expect(await fixture.makeGuard().start() == 1)
-        #expect(logs.contains("error: SleepDisabled did not turn on, exiting"))
+        #expect(logs.contains("error: SleepDisabled did not turn on (kernel=0, saved=1), exiting"))
         #expect(!logs.contains { $0.contains("Safe to close the lid") })
+    }
+
+    /// The error describes the final read: a flag that has become unreadable says so, instead of
+    /// repeating what an earlier poll saw. (Reads: startup, under the lock, then the read-back.)
+    @Test func anArmWhoseFinalReadFailsSaysTheFlagIsUnreadable() async {
+        power.scriptedFlagReads = [
+            FlagReading(kernel: false, saved: false), FlagReading(kernel: false, saved: false),
+            FlagReading(kernel: false, saved: true),
+        ]
+        power.flagError = .unreadable(what: "kernel SleepDisabled", detail: "no IOPMrootDomain property")
+        #expect(await fixture.makeGuard().start() == 1)
+        #expect(logs.contains("error: SleepDisabled did not turn on (flag unreadable), exiting"))
     }
 
     @Test func pmsetFailingToArmFailsWithoutAnArmedLineAndRestores() async {
@@ -255,19 +267,20 @@ import Testing
     /// A Ctrl+C during startup stops the guard before it touches the flag.
     @Test func aStopRequestedBeforeArmingStopsWithoutTouchingTheFlag() async {
         fixture.pendingStop = SIGINT
-        #expect(await fixture.makeGuard().start() == 130)
+        #expect(await fixture.makeGuard().start() == 0)
         #expect(power.calls.isEmpty)
         #expect(logs == ["received SIGINT (Ctrl+C), exiting"])
         #expect(fixture.recordCleared)
         #expect(fixture.output.finished == ["{-,-} zZ  exiting"])
     }
 
-    /// A stop that never touched the flag keeps a dead run's record for the next start.
+    /// A stop that never touched the flag keeps a dead run's record for the next start. The flag
+    /// stays at 1 while the original is 0, so this is no clean stop.
     @Test func aStopBeforeArmingKeepsADeadRunsRecord() async throws {
         try writeStateFile("pid=999\noriginal=0\n")
         flagAtOne()
         fixture.pendingStop = SIGTERM
-        #expect(await fixture.makeGuard().start() == 143)
+        #expect(await fixture.makeGuard().start() == 1)
         #expect(power.calls.isEmpty)
         #expect(fixture.stateFile == "pid=4242\noriginal=0\n")
     }
@@ -276,7 +289,7 @@ import Testing
         power.onSetFlag = { [weak fixture] value in
             if value { fixture?.pendingStop = SIGTERM }
         }
-        #expect(await fixture.makeGuard().start() == 143)
+        #expect(await fixture.makeGuard().start() == 0)
         #expect(power.calls == ["setFlag(true)", "setFlag(false)"])
         #expect(logs == ["received SIGTERM (kill), exiting", "restored: SleepDisabled=0"])
         #expect(fixture.recordCleared)
@@ -310,13 +323,16 @@ import Testing
         let sleepGuard = fixture.makeGuard()
         var stop: Task<Int32?, Never>?
         power.writeDelays[true] = .milliseconds(50)
+        power.writeDelays[false] = .milliseconds(50)  // The restore takes time, so an early return shows.
         power.onSetFlag = { [weak sleepGuard] value in
             if value, let sleepGuard { stop = Task { await sleepGuard.handle(.signal(SIGTERM)) } }
         }
         let started = await sleepGuard.start()
+        // Before awaiting the stop: start() returns only once the stop has restored.
+        #expect(!power.kernel && !power.saved)
         let stopped = await stop?.value
-        #expect(started == 143)
-        #expect(stopped == 143)
+        #expect(started == 0)
+        #expect(stopped == 0)
         #expect(power.calls == ["setFlag(true)", "setFlag(false)"])
         #expect(!power.kernel && !power.saved)
         #expect(!logs.contains { $0.contains("Safe to close the lid") })
@@ -330,12 +346,12 @@ import Testing
         #expect(power.calls.isEmpty)
     }
 
-    /// A stop before arming leaves a dead run's 1 in place, so it warns, as a refusal would.
+    /// A stop before arming leaves a dead run's 1 in place, so it warns and exits 1, as a refusal would.
     @Test func aStopBeforeArmingWarnsWhenADeadRunLeftTheFlagAtOne() async throws {
         try writeStateFile("pid=999\noriginal=0\n")
         flagAtOne()
         fixture.pendingStop = SIGHUP
-        #expect(await fixture.makeGuard().start() == 129)
+        #expect(await fixture.makeGuard().start() == 1)
         #expect(logs.last == Self.stuckFlagWarning)
     }
 

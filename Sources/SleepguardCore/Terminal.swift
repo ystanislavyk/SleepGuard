@@ -23,6 +23,9 @@ import Darwin
 /// Pipes and files keep ordinary blocking writes.
 public final class TerminalOutput: Output {
     public static let clearLine = "\r\u{1B}[K"
+    /// What `clear` sends on a Mac (TERM=xterm-256color): erase the scrollback, cursor home, erase
+    /// the screen.
+    public static let clearScreen = "\u{1B}[3J\u{1B}[H\u{1B}[2J"
     public static let hideCursor = "\u{1B}[?25l"
     public static let showCursor = "\u{1B}[?25h"
     /// Autowrap off and back on (DECAWM) around every frame: a status line wider than the window is
@@ -38,7 +41,8 @@ public final class TerminalOutput: Output {
     /// redraw, a frame, the final text), so dropping one never leaves half an escape sequence.
     private struct Chunk {
         var bytes: [UInt8]
-        /// Log lines may go when the queue is over its limit. Frames and the final text never do.
+        /// Log lines may go when the queue is over its limit. Frames, the clear and the final text
+        /// never do.
         var droppable: Bool
     }
 
@@ -90,6 +94,15 @@ public final class TerminalOutput: Output {
             if own >= 0 { return TerminalOutput(fd: own, owl: owl, nonBlocking: true, timestamp: timestamp) }
         }
         return TerminalOutput(fd: fd, owl: owl, timestamp: timestamp)
+    }
+
+    /// Wipes the window and its scrollback, as `clear` does; `main` calls it at launch.
+    /// Like the owl it needs a terminal, so pipes and files get nothing. Queued like the final text
+    /// and never dropped, so a terminal stalled at launch still starts clean.
+    public func clear() {
+        guard owlEnabled else { return }
+        queue.append(Chunk(bytes: Array(Self.clearScreen.utf8), droppable: false))
+        flush()
     }
 
     public func log(_ message: String) {

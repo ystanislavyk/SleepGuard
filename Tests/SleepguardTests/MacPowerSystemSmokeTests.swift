@@ -57,17 +57,21 @@ import Testing
         #expect(reading == FlagReading(kernel: kernel, saved: saved))
     }
 
-    /// The saved value straight from the production plist, read by `plutil` independently of the
-    /// parser under test. A missing key means never written (0).
-    @Test func savedFlagMatchesPlutilOnTheProductionPlist() async throws {
-        let path = Settings().savedSettingsPath
-        try #require(FileManager.default.fileExists(atPath: path), "the production plist must be there to compare")
+    /// The saved value comes from cfprefsd, as powerd's does, not from the lazily written plist file.
+    /// `defaults` asks cfprefsd from its own process, so the whole
+    /// `SystemPowerSettings` dictionary must match: a wrong domain would read as "never written",
+    /// and a check of the flag alone could not tell while it is 0.
+    @Test func savedSettingsMatchTheDefaultsTool() async throws {
         let result = try await Spawn.run(
-            "/usr/bin/plutil", ["-extract", "SystemPowerSettings.SleepDisabled", "raw", "-o", "-", path],
+            "/usr/bin/defaults", ["export", "/Library/Preferences/com.apple.PowerManagement", "-"],
             timeout: .seconds(10))
-        let value = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
-        let expected = result.status == 0 && (value == "true" || value == "1")
-        #expect(try MacPowerSystem(settings: Settings()).readFlag().saved == expected, "plutil: \(result)")
+        try #require(result.status == 0, "defaults: \(result)")
+        let exported = try PropertyListSerialization.propertyList(from: Data(result.output.utf8), format: nil)
+        let expected = (exported as? [String: Any])?["SystemPowerSettings"] as? NSDictionary
+        try #require(expected != nil, "nothing to compare: SystemPowerSettings appears once disablesleep is written")
+        #expect(MacPowerSystem.systemPowerSettings() as? NSDictionary == expected, "defaults: \(result.output)")
+        let expectedFlag = expected?["SleepDisabled"] as? Bool ?? false
+        #expect(try MacPowerSystem(settings: Settings()).readFlag().saved == expectedFlag)
     }
 
     @Test(.enabled(if: hasInternalBattery))
@@ -76,22 +80,5 @@ import Testing
         let line = try #require(ioreg.first { $0.contains("\"AppleClamshellState\"") })
         let expected: LidState = line.hasSuffix("Yes") ? .closed : .open
         #expect(MacPowerSystem(settings: Settings()).readLid() == expected)
-    }
-
-    /// A saved-settings file that exists but cannot be read is unreadable, with the system's reason.
-    @Test func unreadableSavedSettingsSayWhy() throws {
-        let scratch = try Scratch()
-        defer { scratch.remove() }
-        var settings = Settings()
-        settings.savedSettingsPath = scratch.url.path  // A directory: it opens, but reading fails.
-        #expect(throws: PowerError.unreadable(what: "saved SleepDisabled", detail: "Is a directory")) {
-            try MacPowerSystem(settings: settings).readFlag()
-        }
-    }
-
-    @Test func missingSavedSettingsMeanNeverWritten() throws {
-        var settings = Settings()
-        settings.savedSettingsPath = "/nonexistent/com.apple.PowerManagement.plist"
-        #expect(try MacPowerSystem(settings: settings).readFlag().saved == false)
     }
 }

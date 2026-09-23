@@ -17,7 +17,6 @@ public struct Settings: Sendable, Equatable {
     public var commandTimeout: Duration = .seconds(10)
     public var stateFilePath = "/var/db/sleepguard.state"
     public var pmsetPath = "/usr/bin/pmset"
-    public var savedSettingsPath = "/Library/Preferences/com.apple.PowerManagement.plist"
     public var testMode = false
     public var forceOwl = false
 

@@ -4,76 +4,57 @@ import Testing
 
 @testable import SleepguardCore
 
-/// The saved SleepDisabled value from com.apple.PowerManagement.plist.
+/// The saved SleepDisabled value, from `SystemPowerSettings` as cfprefsd serves it.
 /// Missing means "never written" (sleep enabled); present but malformed must never be guessed.
 @Suite struct SavedSettingTests {
-    static func plist(_ object: Any) throws -> Data {
-        try PropertyListSerialization.data(fromPropertyList: object, format: .binary, options: 0)
+    /// A value as CFPreferences hands it over: real CF types (CFBoolean, CFNumber), made by a
+    /// property-list round trip rather than Swift literals.
+    static func served(_ object: Any) throws -> Any {
+        let data = try PropertyListSerialization.data(fromPropertyList: object, format: .binary, options: 0)
+        return try PropertyListSerialization.propertyList(from: data, format: nil)
     }
 
-    @Test func missingFileMeansNeverSet() throws {
-        #expect(try savedSleepDisabled(fromPlist: nil) == false)
+    @Test func missingSettingsMeanNeverSet() throws {
+        #expect(try savedSleepDisabled(fromSettings: nil) == false)
     }
 
-    @Test func fileWithoutSystemPowerSettingsMeansNeverSet() throws {
-        let data = try Self.plist(["AC Power": ["Display Sleep Timer": 10]])
-        #expect(try savedSleepDisabled(fromPlist: data) == false)
-    }
-
-    @Test func systemPowerSettingsWithoutTheKeyMeansNeverSet() throws {
-        let data = try Self.plist(["SystemPowerSettings": ["Update DarkWakeBG Setting": true]])
-        #expect(try savedSleepDisabled(fromPlist: data) == false)
+    @Test func settingsWithoutTheKeyMeanNeverSet() throws {
+        let settings = try Self.served(["Update DarkWakeBG Setting": true])
+        #expect(try savedSleepDisabled(fromSettings: settings) == false)
     }
 
     @Test func realWorldShapeWithSleepDisabledFalse() throws {
-        // Mirrors /Library/Preferences/com.apple.PowerManagement.plist on the author's Mac.
-        let data = try Self.plist([
-            "AC Power": [
-                "DarkWakeBackgroundTasks": 1, "Disk Sleep Timer": 0, "Display Sleep Timer": 10,
-                "System Sleep Timer": 0, "Wake On LAN": 1,
-            ],
-            "Battery Power": [
-                "DarkWakeBackgroundTasks": 1, "Disk Sleep Timer": 10, "Display Sleep Timer": 2,
-                "ReduceBrightness": 1, "System Sleep Timer": 1, "Wake On LAN": 0,
-            ],
-            "SystemPowerSettings": ["SleepDisabled": false, "Update DarkWakeBG Setting": true],
-        ])
-        #expect(try savedSleepDisabled(fromPlist: data) == false)
+        // Mirrors SystemPowerSettings on the author's Mac.
+        let settings = try Self.served(["SleepDisabled": false, "Update DarkWakeBG Setting": true])
+        #expect(try savedSleepDisabled(fromSettings: settings) == false)
     }
 
     @Test func savedTrueReadsAsDisabled() throws {
-        let data = try Self.plist(["SystemPowerSettings": ["SleepDisabled": true]])
-        #expect(try savedSleepDisabled(fromPlist: data) == true)
+        let settings = try Self.served(["SleepDisabled": true, "Update DarkWakeBG Setting": true])
+        #expect(try savedSleepDisabled(fromSettings: settings) == true)
     }
 
     @Test func integerOneReadsAsDisabled() throws {
-        let data = try Self.plist(["SystemPowerSettings": ["SleepDisabled": 1]])
-        #expect(try savedSleepDisabled(fromPlist: data) == true)
+        let settings = try Self.served(["SleepDisabled": 1])
+        #expect(try savedSleepDisabled(fromSettings: settings) == true)
     }
 
-    @Test func bytesThatAreNotAPlistAreUnreadable() {
-        #expect(throws: PowerError.unreadable(what: "saved SleepDisabled", detail: "not a plist")) {
-            try savedSleepDisabled(fromPlist: Data("not a plist".utf8))
-        }
+    @Test func settingsThatAreNotADictionaryAreUnreadable() throws {
+        let settings = try Self.served("yes")
+        let error = PowerError.unreadable(
+            what: "saved SleepDisabled", detail: "SystemPowerSettings is not a dictionary")
+        #expect(throws: error) { try savedSleepDisabled(fromSettings: settings) }
     }
 
-    @Test func emptyFileIsUnreadable() {
-        #expect(throws: PowerError.self) { try savedSleepDisabled(fromPlist: Data()) }
-    }
-
-    @Test func topLevelArrayIsUnreadable() throws {
-        let data = try Self.plist([1, 2])
-        #expect(throws: PowerError.self) { try savedSleepDisabled(fromPlist: data) }
-    }
-
-    @Test func systemPowerSettingsOfTheWrongTypeIsUnreadable() throws {
-        let data = try Self.plist(["SystemPowerSettings": "yes"])
-        #expect(throws: PowerError.self) { try savedSleepDisabled(fromPlist: data) }
+    @Test func settingsThatAreAListAreUnreadable() throws {
+        let settings = try Self.served([1, 2])
+        #expect(throws: PowerError.self) { try savedSleepDisabled(fromSettings: settings) }
     }
 
     @Test func sleepDisabledOfTheWrongTypeIsUnreadable() throws {
-        let data = try Self.plist(["SystemPowerSettings": ["SleepDisabled": "yes"]])
-        #expect(throws: PowerError.self) { try savedSleepDisabled(fromPlist: data) }
+        let settings = try Self.served(["SleepDisabled": "yes"])
+        let error = PowerError.unreadable(what: "saved SleepDisabled", detail: "SleepDisabled is not a boolean")
+        #expect(throws: error) { try savedSleepDisabled(fromSettings: settings) }
     }
 }
 

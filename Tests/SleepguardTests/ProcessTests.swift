@@ -17,9 +17,10 @@ struct ProcessTests {
     static let hideCursor = "\u{1B}[?25l"
     static let showCursor = "\u{1B}[?25h"
     static let clearLine = "\r\u{1B}[K"
+    static let clearScreen = "\u{1B}[3J\u{1B}[H\u{1B}[2J"
 
-    /// Arms, then restores on SIGTERM. Everything goes to stdout, in plain ASCII, and nothing to
-    /// stderr.
+    /// Arms, then restores on SIGTERM. Everything goes to stdout, in plain ASCII without escape
+    /// sequences (a file gets no clear), and nothing to stderr.
     @Test(.timeLimit(.minutes(1)))
     func armedRunStoppedByKillRestoresTheFlag() async throws {
         let run = try SleepguardRun()
@@ -28,29 +29,30 @@ struct ProcessTests {
         #expect(run.file("flag-kernel") == "1", "\(run.diagnostics)")
         #expect(run.file("flag-saved") == "1", "\(run.diagnostics)")
         run.signal(SIGTERM)
-        #expect(try await run.waitForExit() == .exited(143), "\(run.diagnostics)")
+        #expect(try await run.waitForExit() == .exited(0), "\(run.diagnostics)")
         #expect(run.file("flag-kernel") == "0", "\(run.diagnostics)")
         #expect(run.file("flag-saved") == "0", "\(run.diagnostics)")
         #expect(run.calls == ["disablesleep 1", "disablesleep 0"], "\(run.diagnostics)")
         #expect(run.output.contains("restored: SleepDisabled=0"), "\(run.diagnostics)")
         let plainASCII = run.output.unicodeScalars.allSatisfy { $0.isASCII }
         #expect(plainASCII, "\(run.diagnostics)")
+        #expect(!run.output.contains("\u{1B}"), "\(run.diagnostics)")
         #expect(run.stderrOutput.isEmpty, "stderr: \(run.stderrOutput)")
         #expect(!run.hasRecord)
     }
 
+    /// Every stop signal is a clean stop, so the process exits 0 rather than dying by it.
     @Test(
         .timeLimit(.minutes(1)),
         arguments: [
-            (SIGHUP, 129), (SIGINT, 130), (SIGQUIT, 131), (SIGABRT, 134), (SIGALRM, 142), (SIGTERM, 143),
-            (SIGTSTP, 146), (SIGXCPU, 152), (SIGVTALRM, 154), (SIGPROF, 155), (SIGUSR1, 158), (SIGUSR2, 159),
-        ] as [(Int32, Int32)])
-    func everyStopSignalToTheGroupRestoresAndExitsWithItsCode(_ row: (signal: Int32, code: Int32)) async throws {
+            SIGHUP, SIGINT, SIGQUIT, SIGABRT, SIGALRM, SIGTERM, SIGTSTP, SIGXCPU, SIGVTALRM, SIGPROF, SIGUSR1, SIGUSR2,
+        ])
+    func everyStopSignalToTheGroupRestoresAndExitsZero(_ signal: Int32) async throws {
         let run = try SleepguardRun()
         try run.start()
         try await run.waitForOutput(Self.armed)
-        run.signalGroup(row.signal)
-        #expect(try await run.waitForExit() == .exited(row.code), "\(run.diagnostics)")
+        run.signalGroup(signal)
+        #expect(try await run.waitForExit() == .exited(0), "\(run.diagnostics)")
         #expect(run.file("flag-saved") == "0", "\(run.diagnostics)")
         #expect(run.file("flag-kernel") == "0", "\(run.diagnostics)")
         #expect(!run.hasRecord)
@@ -64,7 +66,7 @@ struct ProcessTests {
         try await run.waitForOutput(Self.armed)
         let sent = ContinuousClock.now
         run.signalGroup(SIGINT)
-        #expect(try await run.waitForExit(timeout: .seconds(1)) == .exited(130), "\(run.diagnostics)")
+        #expect(try await run.waitForExit(timeout: .seconds(1)) == .exited(0), "\(run.diagnostics)")
         #expect(sent.duration(to: .now) < .seconds(1))
         #expect(run.file("flag-saved") == "0", "\(run.diagnostics)")
     }
@@ -76,7 +78,7 @@ struct ProcessTests {
         try run.start()
         try await run.waitForOutput("SleepDisabled=1 (was 1)")
         run.signalGroup(SIGINT)
-        #expect(try await run.waitForExit() == .exited(130), "\(run.diagnostics)")
+        #expect(try await run.waitForExit() == .exited(0), "\(run.diagnostics)")
         #expect(run.calls == ["disablesleep 1", "disablesleep 1"], "\(run.diagnostics)")
         #expect(run.file("flag-saved") == "1")
         #expect(run.file("flag-kernel") == "1")
@@ -89,7 +91,7 @@ struct ProcessTests {
         try run.start()
         try await run.waitForOutput("SleepDisabled=1 (was 0)")
         run.signalGroup(SIGINT)
-        #expect(try await run.waitForExit() == .exited(130), "\(run.diagnostics)")
+        #expect(try await run.waitForExit() == .exited(0), "\(run.diagnostics)")
         #expect(run.file("flag-saved") == "0", "\(run.diagnostics)")
     }
 
@@ -114,7 +116,7 @@ struct ProcessTests {
         try await run.waitForOutput("battery 19%, charging")
         #expect(run.isRunning, "\(run.diagnostics)")
         run.signalGroup(SIGINT)
-        #expect(try await run.waitForExit() == .exited(130), "\(run.diagnostics)")
+        #expect(try await run.waitForExit() == .exited(0), "\(run.diagnostics)")
     }
 
     /// Attached but not charging is not safe.
@@ -218,7 +220,8 @@ struct ProcessTests {
         try run.write("ignore-set", "1")
         try run.start()
         #expect(try await run.waitForExit() == .exited(1), "\(run.diagnostics)")
-        #expect(run.output.contains("error: SleepDisabled did not turn on, exiting"), "\(run.diagnostics)")
+        let error = "error: SleepDisabled did not turn on (kernel=0, saved=0), exiting"
+        #expect(run.output.contains(error), "\(run.diagnostics)")
         #expect(!run.output.contains("Safe to close the lid"), "\(run.diagnostics)")
         #expect(run.calls == ["disablesleep 1", "disablesleep 0"], "\(run.diagnostics)")
         #expect(run.file("flag-saved") == "0")
@@ -250,7 +253,7 @@ struct ProcessTests {
         #expect(first.file("flag-saved") == "1")
         #expect(first.calls == ["disablesleep 1"], "\(first.diagnostics)")
         first.signalGroup(SIGINT)
-        #expect(try await first.waitForExit() == .exited(130), "\(first.diagnostics)")
+        #expect(try await first.waitForExit() == .exited(0), "\(first.diagnostics)")
         #expect(first.file("flag-saved") == "0")
     }
 
@@ -263,7 +266,7 @@ struct ProcessTests {
         try await run.waitForOutput("SleepDisabled=1 (was 0)")
         #expect(run.output.contains("previous run (pid 999) did not exit cleanly"), "\(run.diagnostics)")
         run.signalGroup(SIGINT)
-        #expect(try await run.waitForExit() == .exited(130), "\(run.diagnostics)")
+        #expect(try await run.waitForExit() == .exited(0), "\(run.diagnostics)")
         #expect(run.file("flag-saved") == "0", "\(run.diagnostics)")
         #expect(run.file("flag-kernel") == "0", "\(run.diagnostics)")
     }
@@ -281,7 +284,7 @@ struct ProcessTests {
         // Proof that the second signal landed while the restore was still in flight.
         #expect(run.isRunning, "\(run.diagnostics)")
         #expect(run.file("flag-saved") == "1", "\(run.diagnostics)")
-        #expect(try await run.waitForExit() == .exited(130), "\(run.diagnostics)")
+        #expect(try await run.waitForExit() == .exited(0), "\(run.diagnostics)")
         #expect(run.file("flag-saved") == "0", "\(run.diagnostics)")
         #expect(run.file("flag-kernel") == "0", "\(run.diagnostics)")
         #expect(!run.hasRecord)
@@ -296,7 +299,9 @@ struct ProcessTests {
         run.signalGroup(SIGINT)
         #expect(try await run.waitForExit(timeout: .seconds(20)) == .exited(1), "\(run.diagnostics)")
         #expect(run.calls.filter { $0 == "disablesleep 0" }.count == 3, "\(run.diagnostics)")
-        #expect(run.output.contains("ERROR: could not restore SleepDisabled=0 after 3 attempts"), "\(run.diagnostics)")
+        let error =
+            "ERROR: could not restore SleepDisabled=0 after 3 attempts (kernel=1, saved=1; run: sudo pmset -a disablesleep 0)"
+        #expect(run.output.contains(error), "\(run.diagnostics)")
         #expect(run.file("sleepguard.state")?.contains("original=0") == true, "\(run.diagnostics)")
     }
 
@@ -309,7 +314,7 @@ struct ProcessTests {
         try await run.waitForOutput(Self.armed)
         #expect(run.file("flag-kernel") == "1", "\(run.diagnostics)")
         run.signalGroup(SIGINT)
-        #expect(try await run.waitForExit() == .exited(130), "\(run.diagnostics)")
+        #expect(try await run.waitForExit() == .exited(0), "\(run.diagnostics)")
         #expect(run.output.contains("restored: SleepDisabled=0"), "\(run.diagnostics)")
         #expect(run.file("flag-kernel") == "0", "\(run.diagnostics)")
     }
@@ -325,7 +330,7 @@ struct ProcessTests {
         #expect(run.isRunning, "\(run.diagnostics)")
         #expect(run.calls == ["disablesleep 1"], "\(run.diagnostics)")
         run.signalGroup(SIGINT)
-        #expect(try await run.waitForExit() == .exited(130), "\(run.diagnostics)")
+        #expect(try await run.waitForExit() == .exited(0), "\(run.diagnostics)")
     }
 
     /// A vanished reader (say, a killed `tee`) must not skip the restore.
@@ -336,7 +341,7 @@ struct ProcessTests {
         try await run.waitForOutput(Self.armed)
         run.closePipeReader()
         run.signal(SIGTERM)
-        #expect(try await run.waitForExit() == .exited(143), "\(run.diagnostics)")
+        #expect(try await run.waitForExit() == .exited(0), "\(run.diagnostics)")
         #expect(run.file("flag-saved") == "0", "\(run.diagnostics)")
         #expect(run.file("flag-kernel") == "0", "\(run.diagnostics)")
         #expect(!run.hasRecord)
@@ -349,7 +354,7 @@ struct ProcessTests {
         try run.start()
         try await run.waitForOutput(Self.hideCursor)
         run.signalGroup(SIGINT)
-        #expect(try await run.waitForExit() == .exited(130), "\(run.diagnostics)")
+        #expect(try await run.waitForExit() == .exited(0), "\(run.diagnostics)")
         let ending = Self.clearLine + "{-,-} zZ  restored SleepDisabled=0\n" + Self.showCursor
         #expect(run.output.hasSuffix(ending), "\(run.diagnostics)")
     }
@@ -363,6 +368,27 @@ struct ProcessTests {
         #expect(try await run.waitForExit() == .exited(0), "\(run.diagnostics)")
         let ending = Self.clearLine + "{-,-} zZ  restored SleepDisabled=0\n" + Self.showCursor
         #expect(run.output.hasSuffix(ending), "\(run.diagnostics)")
+    }
+
+    /// A terminal is cleared first thing at launch, so the window shows only this run.
+    @Test(.timeLimit(.minutes(1)))
+    func aTerminalIsClearedFirstThingAtLaunch() async throws {
+        let run = try SleepguardRun(owl: true)
+        try run.start()
+        try await run.waitForOutput(Self.armed)
+        #expect(run.output.hasPrefix(Self.clearScreen), "\(run.diagnostics)")
+        run.signalGroup(SIGINT)
+        #expect(try await run.waitForExit() == .exited(0), "\(run.diagnostics)")
+    }
+
+    /// A refusal clears the terminal too, before its line.
+    @Test(.timeLimit(.minutes(1)))
+    func aRefusalClearsTheTerminalBeforeItsLine() async throws {
+        let run = try SleepguardRun(battery: "20 discharging", owl: true)
+        try run.start()
+        #expect(try await run.waitForExit() == .exited(1), "\(run.diagnostics)")
+        #expect(run.output.hasPrefix(Self.clearScreen), "\(run.diagnostics)")
+        #expect(run.output.contains("battery 20% (discharging) <= 20%, not starting"), "\(run.diagnostics)")
     }
 
     @Test(.timeLimit(.minutes(1)))
@@ -388,7 +414,7 @@ struct ProcessTests {
         run.signal(SIGTERM)
         try await run.waitForCall("disablesleep 0")
         #expect(run.file("sleepguard.state") == "pid=\(run.pid)\noriginal=0", "\(run.diagnostics)")
-        #expect(try await run.waitForExit() == .exited(143), "\(run.diagnostics)")
+        #expect(try await run.waitForExit() == .exited(0), "\(run.diagnostics)")
         #expect(run.file("flag-saved") == "0", "\(run.diagnostics)")
         #expect(!run.hasRecord)
     }
@@ -402,7 +428,7 @@ struct ProcessTests {
         try run.start(ignoringSIGCHLD: true)
         try await run.waitForOutput(Self.armed)
         run.signalGroup(SIGINT)
-        #expect(try await run.waitForExit() == .exited(130), "\(run.diagnostics)")
+        #expect(try await run.waitForExit() == .exited(0), "\(run.diagnostics)")
         #expect(run.output.contains("restored: SleepDisabled=0"), "\(run.diagnostics)")
         #expect(run.file("flag-saved") == "0", "\(run.diagnostics)")
     }
@@ -417,7 +443,7 @@ struct ProcessTests {
         run.signalGroup(SIGTTOU)
         try await Task.sleep(for: .milliseconds(300))
         run.signalGroup(SIGINT)
-        #expect(try await run.waitForExit(timeout: .seconds(3)) == .exited(130), "\(run.diagnostics)")
+        #expect(try await run.waitForExit(timeout: .seconds(3)) == .exited(0), "\(run.diagnostics)")
         #expect(run.file("flag-saved") == "0", "\(run.diagnostics)")
     }
 
@@ -435,7 +461,7 @@ struct ProcessTests {
         run.signal(SIGTERM)
         // The restore starts at once: a stop never waits for the terminal, not even briefly.
         try await run.waitForCall("disablesleep 0", timeout: .seconds(1))
-        #expect(try await run.waitForExit(timeout: .seconds(5)) == .exited(143))
+        #expect(try await run.waitForExit(timeout: .seconds(5)) == .exited(0))
         #expect(run.file("flag-saved") == "0", "\(run.diagnostics)")
         #expect(run.file("flag-kernel") == "0", "\(run.diagnostics)")
         #expect(!run.hasRecord)
@@ -459,7 +485,7 @@ struct ProcessTests {
         let recovery = "previous run (pid \(first.pid)) did not exit cleanly, will restore SleepDisabled=0 on exit"
         #expect(second.output.contains(recovery), "\(second.diagnostics)")
         second.signalGroup(SIGINT)
-        #expect(try await second.waitForExit() == .exited(130), "\(second.diagnostics)")
+        #expect(try await second.waitForExit() == .exited(0), "\(second.diagnostics)")
         #expect(second.file("flag-saved") == "0")
         #expect(second.file("flag-kernel") == "0")
         #expect(!second.hasRecord)

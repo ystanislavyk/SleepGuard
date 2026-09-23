@@ -39,7 +39,7 @@ extension PowerError {
 public struct FlagReading: Sendable, Equatable {
     /// What the kernel uses right now (`IOPMrootDomain`).
     public let kernel: Bool
-    /// What `pmset -g` shows and what persists (the power-management plist).
+    /// What `pmset -g` shows: the power-management preferences as cfprefsd holds them.
     public let saved: Bool
 
     public init(kernel: Bool, saved: Bool) {
@@ -65,26 +65,17 @@ public enum LidState: Sendable, Equatable { case open, closed, unknown }
     func sleepNow() async throws
 }
 
-/// The saved `SleepDisabled` value. A missing file, dictionary or key means the
-/// value was never written, so sleep is enabled. Anything present but malformed is unreadable:
-/// guessing here could make the guard "restore" the wrong value.
-public func savedSleepDisabled(fromPlist data: Data?) throws -> Bool {
+/// The saved `SleepDisabled` value, from the `SystemPowerSettings` dictionary as
+/// cfprefsd serves it. A missing dictionary or key means the value was never written, so sleep is
+/// enabled. Anything present but malformed is unreadable: guessing here could make the guard
+/// "restore" the wrong value.
+public func savedSleepDisabled(fromSettings settings: Any?) throws -> Bool {
     let what = "saved SleepDisabled"
-    guard let data else { return false }
-    let object: Any
-    do {
-        object = try PropertyListSerialization.propertyList(from: data, options: [], format: nil)
-    } catch {
-        throw PowerError.unreadable(what: what, detail: "not a plist")
-    }
-    guard let root = object as? [String: Any] else {
-        throw PowerError.unreadable(what: what, detail: "unexpected plist structure")
-    }
-    guard let section = root["SystemPowerSettings"] else { return false }
-    guard let settings = section as? [String: Any] else {
+    guard let settings else { return false }
+    guard let dictionary = settings as? [String: Any] else {
         throw PowerError.unreadable(what: what, detail: "SystemPowerSettings is not a dictionary")
     }
-    guard let value = settings["SleepDisabled"] else { return false }
+    guard let value = dictionary["SleepDisabled"] else { return false }
     // NSNumber 0/1 and CFBoolean bridge to Bool; anything else is malformed.
     guard let flag = value as? Bool else {
         throw PowerError.unreadable(what: what, detail: "SleepDisabled is not a boolean")

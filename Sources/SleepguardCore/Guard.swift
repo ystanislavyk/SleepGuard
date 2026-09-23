@@ -131,8 +131,9 @@ import Darwin
         // A stop that began during the write is restoring, or has restored: its exit code stands.
         if let stopping { return await stopping.value }
         if case .failure(let error) = written { return await stop(.error(describe(error))) }
-        guard await readBack(expecting: true) else {
-            return await stop(.error("SleepDisabled did not turn on"))
+        let armed = await readBack(expecting: true)
+        guard armed.confirmed else {
+            return await stop(.error("SleepDisabled did not turn on (\(Self.seen(armed.last)))"))
         }
         if let stopping { return await stopping.value }
         if let signal = environment.stopRequested() { return await stop(.signal(signal)) }
@@ -236,8 +237,14 @@ import Darwin
     }
 
     private static func inconsistency(_ flag: FlagReading) -> String {
-        "SleepDisabled is inconsistent: kernel=\(flag.kernel ? 1 : 0), saved=\(flag.saved ? 1 : 0) "
-            + "(fix: sudo pmset -a disablesleep 0)"
+        "SleepDisabled is inconsistent: \(seen(flag)) (fix: sudo pmset -a disablesleep 0)"
+    }
+
+    /// What a reading showed, for the log: `kernel=1, saved=0`, so a failure names the place that
+    /// did not follow.
+    private static func seen(_ reading: FlagReading?) -> String {
+        guard let reading else { return "flag unreadable" }
+        return "kernel=\(reading.kernel ? 1 : 0), saved=\(reading.saved ? 1 : 0)"
     }
 
     /// Returns an exit code when the check decided to stop.
@@ -284,7 +291,7 @@ import Darwin
         switch reason {
         case .signal(let number):
             output.log("received \(Events.signalName(number)), exiting")
-            code = 128 + number
+            code = 0  // Stopping is the normal end of a run. The line above says which signal.
         case .floor(let battery):
             output.log("battery \(battery.percent)% (\(battery.state.word)) <= \(settings.batteryFloor)%, exiting")
             code = 0
@@ -301,7 +308,11 @@ import Darwin
         if !touched {
             lock?.release(clearing: !inheritedRecord)
             summary = "exiting"
-            if deadRunLeftFlagAtOne { output.log(Self.stuckFlagWarning) }
+            if deadRunLeftFlagAtOne {
+                // The flag stays at 1 while the original is 0: no clean stop, as for a refusal.
+                output.log(Self.stuckFlagWarning)
+                code = 1
+            }
         } else if await restore() {
             lock?.release(clearing: true)
             summary = "restored SleepDisabled=\(value)"
@@ -343,6 +354,7 @@ import Darwin
     private func restore() async -> Bool {
         let value = original ? 1 : 0
         let attempts = max(1, settings.restoreAttempts)
+        var last: FlagReading?
         for attempt in 1...attempts {
             if attempt > 1 { try? await Task.sleep(for: settings.restoreRetryDelay) }
             do {
@@ -351,26 +363,31 @@ import Darwin
                 // pmset may have applied the value anyway: the read-back below decides.
                 output.log("attempt \(attempt): \(describe(error))")
             }
-            if await readBack(expecting: original) {
+            let restored = await readBack(expecting: original)
+            if restored.confirmed {
                 output.log("restored: SleepDisabled=\(value)")
                 return true
             }
+            last = restored.last
         }
         output.log(
             "ERROR: could not restore SleepDisabled=\(value) after \(attempts) attempts "
-                + "(run: sudo pmset -a disablesleep \(value))")
+                + "(\(Self.seen(last)); run: sudo pmset -a disablesleep \(value))")
         return false
     }
 
     /// Polls both places until they show `value`. Counts polls rather than reading a
-    /// clock, so an injected test clock cannot make it wait forever.
-    private func readBack(expecting value: Bool) async -> Bool {
+    /// clock, so an injected test clock cannot make it wait forever. `last` is what the final poll
+    /// read, for the log when they never did: nil when that read failed.
+    private func readBack(expecting value: Bool) async -> (confirmed: Bool, last: FlagReading?) {
         let polls = max(1, Int(settings.readBackTimeout / settings.readBackPoll))
+        var last: FlagReading?
         for poll in 0...polls {
-            if let reading = try? power.readFlag(), reading.matches(value) { return true }
+            last = try? power.readFlag()
+            if let last, last.matches(value) { return (true, last) }
             if poll < polls { try? await Task.sleep(for: settings.readBackPoll) }
         }
-        return false
+        return (false, last)
     }
 
     private func drawStatus() {

@@ -18,8 +18,8 @@ enum HarnessError: Error, CustomStringConvertible {
     }
 }
 
-/// How a run ended. A clean exit with code 128+N and death by signal N look the same as a number,
-/// so tests assert the case, not just the code.
+/// How a run ended. An exit status and death by a signal can look the same as a number (a shell
+/// shows death by signal N as 128+N), so tests assert the case, not just the code.
 enum Termination: Equatable, CustomStringConvertible {
     case exited(Int32)
     case signaled(Int32)

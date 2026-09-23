@@ -98,6 +98,5 @@ import Testing
         let settings = Settings()
         #expect(settings.stateFilePath == "/var/db/sleepguard.state")
         #expect(settings.pmsetPath == "/usr/bin/pmset")
-        #expect(settings.savedSettingsPath == "/Library/Preferences/com.apple.PowerManagement.plist")
     }
 }

@@ -15,6 +15,8 @@ import Testing
     static let clear = "\r\u{1B}[K"
     static let wrapOff = "\u{1B}[?7l"
     static let wrapOn = "\u{1B}[?7h"
+    /// What `clear` sends on the author's Mac (TERM=xterm-256color): scrollback, home, screen.
+    static let clearScreen = "\u{1B}[3J\u{1B}[H\u{1B}[2J"
 
     let scratch: Scratch
     let path: String
@@ -101,6 +103,18 @@ import Testing
         #expect(written() == "F\n")
     }
 
+    /// Every launch starts on a clean window, its scrollback included.
+    @Test func clearWipesTheWindowAndItsScrollback() {
+        terminal(owl: true).clear()
+        #expect(written() == Self.clearScreen)
+    }
+
+    /// Pipes and files never get escape sequences.
+    @Test func withoutTheOwlClearWritesNothing() {
+        terminal(owl: false).clear()
+        #expect(written() == "")
+    }
+
     /// Stopping runs once, but a late tick or a second finish must never draw after the last line.
     @Test func afterFinishNothingMoreIsDrawn() {
         let terminal = terminal(owl: true)
@@ -176,6 +190,20 @@ import Testing
             }
         }
         return String(decoding: bytes.drop { $0 == UInt8(ascii: ".") }, as: UTF8.self)
+    }
+
+    /// Unlike a frame or a log line, the clear is never dropped: a terminal stalled at launch gets it
+    /// first once it takes output again, even after the queue limit has dropped the oldest lines.
+    @Test func aStalledTerminalStillGetsTheClearFirstWhenLinesAreDropped() {
+        let (reader, output) = stalledTerminal(owl: true)
+        defer { close(reader) }
+        output.clear()
+        let filler = String(repeating: "x", count: 90)
+        for number in 0..<2000 { output.log("\(number) \(filler)") }
+        let seen = collect(reader, from: output)
+        #expect(seen.hasPrefix(Self.clearScreen + "12:00:00  "))
+        #expect(!seen.hasPrefix(Self.clearScreen + "12:00:00  0 "), "the oldest lines were dropped")
+        #expect(seen.hasSuffix("12:00:00  1999 \(filler)\n"))
     }
 
     @Test func logLinesWaitForAStalledTerminalAndKeepTheirOrder() {
